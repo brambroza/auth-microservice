@@ -32,6 +32,10 @@ type Claims struct {
 	// MFAEnrollmentRequired is set when the tenant demands MFA and the user has
 	// not enrolled yet. Roles are withheld until they do.
 	MFAEnrollmentRequired bool `json:"mfa_enrollment_required,omitempty"`
+	// Client and Purpose are set on step-up tokens only. Client is the service
+	// client that asked for the token; Purpose is the action it was issued for.
+	Client  string `json:"client,omitempty"`
+	Purpose string `json:"purpose,omitempty"`
 }
 
 // Key is one signing key pair.
@@ -134,17 +138,36 @@ func (m *Manager) JWKS() []byte { return m.keys.Load().jwks }
 
 func (m *Manager) TTL() time.Duration { return m.ttl }
 
+// StepUpAudience is the "aud" of step-up tokens. It differs from the access
+// token audience so a step-up token is never accepted as an access token.
+func (m *Manager) StepUpAudience() string { return m.audience + ":step-up" }
+
 // Issue signs an access token. Registered claims (iss, aud, iat, exp, jti) are filled in here.
 func (m *Manager) Issue(c Claims, now time.Time) (string, error) {
+	return m.issue(c, now, m.audience, m.ttl)
+}
+
+// IssueStepUp signs a short-lived proof that the subject has just passed a
+// second factor. It carries no roles and no session.
+func (m *Manager) IssueStepUp(c Claims, now time.Time, ttl time.Duration) (string, error) {
+	return m.issue(c, now, m.StepUpAudience(), ttl)
+}
+
+// VerifyStepUp checks a step-up token the same way Verify checks an access token.
+func (m *Manager) VerifyStepUp(raw string) (*Claims, error) {
+	return m.verify(raw, m.StepUpAudience())
+}
+
+func (m *Manager) issue(c Claims, now time.Time, audience string, ttl time.Duration) (string, error) {
 	ks := m.keys.Load()
 	jti := make([]byte, 12)
 	if _, err := rand.Read(jti); err != nil {
 		return "", err
 	}
 	c.Issuer = m.issuer
-	c.Audience = jwt.ClaimStrings{m.audience}
+	c.Audience = jwt.ClaimStrings{audience}
 	c.IssuedAt = jwt.NewNumericDate(now)
-	c.ExpiresAt = jwt.NewNumericDate(now.Add(m.ttl))
+	c.ExpiresAt = jwt.NewNumericDate(now.Add(ttl))
 	c.ID = hex.EncodeToString(jti)
 	if c.Roles == nil {
 		c.Roles = []string{}
@@ -156,6 +179,10 @@ func (m *Manager) Issue(c Claims, now time.Time) (string, error) {
 
 // Verify checks signature, algorithm, issuer, audience and expiry.
 func (m *Manager) Verify(raw string) (*Claims, error) {
+	return m.verify(raw, m.audience)
+}
+
+func (m *Manager) verify(raw, audience string) (*Claims, error) {
 	ks := m.keys.Load()
 	var c Claims
 	_, err := jwt.ParseWithClaims(raw, &c, func(t *jwt.Token) (any, error) {
@@ -168,7 +195,7 @@ func (m *Manager) Verify(raw string) (*Claims, error) {
 	},
 		jwt.WithValidMethods([]string{"ES256"}),
 		jwt.WithIssuer(m.issuer),
-		jwt.WithAudience(m.audience),
+		jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(),
 		jwt.WithLeeway(5*time.Second),
 	)

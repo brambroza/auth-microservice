@@ -94,6 +94,8 @@ sequenceDiagram
 | GET | `/.well-known/openid-configuration` | | issuer และตำแหน่ง JWKS |
 | GET | `/healthz` | | ตรวจสถานะ |
 
+| POST | `/v1/ext/mfa/*` | service | 2FA ให้ผู้ใช้ของระบบอื่น ดูหัวข้อ "2FA ให้ระบบที่มีผู้ใช้ของตัวเอง" |
+
 Error ทุกตัวตอบรูปแบบเดียวกัน: `{"error": "invalid_credentials", "message": "..."}`
 
 ตัวอย่าง:
@@ -149,6 +151,35 @@ const { payload } = await jwtVerify(token, jwks, {
   issuer: "https://auth.example.com", audience: "goalong", algorithms: ["ES256"],
 });
 ```
+
+## 2FA ให้ระบบที่มีผู้ใช้ของตัวเอง
+
+ใช้เมื่อระบบปลายทาง (เช่น core API ของ CRM) มีผู้ใช้และรหัสผ่านของตัวเองอยู่แล้ว และต้องการแค่ยืมปัจจัยที่สองจาก service นี้
+ผู้ใช้ไม่ต้องมีบัญชีหรือรหัสผ่านที่นี่ ระบบปลายทางเป็นผู้ยืนยันตัวผู้ใช้เอง แล้วเรียก endpoint ด้านล่างจากฝั่ง server เท่านั้น ห้ามเรียกจาก browser
+
+ตั้งค่า: `AUTH_SERVICE_CLIENTS=coreapi=<secret อย่างน้อย 32 ตัวอักษร>` (หลายตัวคั่นด้วยจุลภาค) ถ้าไม่ตั้ง endpoint ชุดนี้ตอบ 404
+ยืนยันตัวด้วย HTTP Basic: ชื่อ client เป็น username, secret เป็น password
+
+ทุก endpoint เป็น POST และรับ `subject` คือ key ผู้ใช้ของระบบปลายทาง (เช่น `CMP01:somchai`) subject ของแต่ละ client แยกจากกัน
+
+| Path | รับเพิ่ม | ได้อะไร |
+|---|---|---|
+| `/v1/ext/mfa/status` | | `enrolled`, `recovery_codes_left`, `locked` |
+| `/v1/ext/mfa/enroll` | `label` (ชื่อที่แสดงในแอป) | `secret`, `otpauth_url` |
+| `/v1/ext/mfa/activate` | `code` | `recovery_codes` (แสดงครั้งเดียว) |
+| `/v1/ext/mfa/step-up` | `code`, `purpose`, `method` (`totp` หรือ `recovery_code`) | `step_up_token`, `expires_in`, `auth_time`, `amr` |
+| `/v1/ext/mfa/recovery-codes` | `code` | `recovery_codes` ชุดใหม่ |
+| `/v1/ext/mfa/reset` | `label` (ผู้สั่ง reset) | 204 ลบ 2FA ของ subject ไม่ถามรหัส ระบบปลายทางต้องจำกัดให้เฉพาะผู้ดูแล |
+
+Step-up token เป็น ES256 เซ็นด้วย key ชุดเดียวกับ access token แต่ `aud` เป็น `<AUTH_AUDIENCE>:step-up` จึงใช้แทน access token ไม่ได้ อายุ `AUTH_STEP_UP_TTL` (ค่าเริ่มต้น 5 นาที)
+
+```json
+{ "iss": "https://auth.example.com", "aud": ["goalong:step-up"], "sub": "CMP01:somchai",
+  "client": "coreapi", "purpose": "vault.reveal:8f2c", "amr": ["otp", "mfa"], "auth_time": 1794899567, "exp": 1794899867 }
+```
+
+ระบบปลายทางต้องตรวจ: ลายเซ็น, `iss`, `aud`, `exp`, `client` เป็นของตัวเอง, `sub` ตรงกับผู้ใช้ที่ login อยู่, และ `purpose` ตรงกับรายการที่กำลังทำ
+รหัสผิดครบ `AUTH_MAX_FAILED_LOGINS` ครั้ง subject ถูกล็อก `AUTH_LOCK_DURATION` และรหัส TOTP หนึ่งรหัสใช้ได้ครั้งเดียว
 
 ## ข้อควรรู้ก่อนขึ้น production
 

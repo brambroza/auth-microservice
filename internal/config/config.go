@@ -2,6 +2,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -23,6 +24,11 @@ type Config struct {
 	RefreshTTL   time.Duration
 	SessionMax   time.Duration
 	ChallengeTTL time.Duration
+	// StepUpTTL is how long a step-up token issued to a service client lives.
+	StepUpTTL time.Duration
+	// ServiceClients maps a backend's name to the SHA-256 of its secret. These
+	// backends may enroll and verify TOTP for their own users (/v1/ext/...).
+	ServiceClients map[string][]byte
 	// Brute-force protection.
 	MaxFailedLogins int
 	LockDuration    time.Duration
@@ -62,6 +68,12 @@ func Load() (Config, error) {
 	if c.LockDuration, err = envDur("AUTH_LOCK_DURATION", 15*time.Minute); err != nil {
 		return c, err
 	}
+	if c.StepUpTTL, err = envDur("AUTH_STEP_UP_TTL", 5*time.Minute); err != nil {
+		return c, err
+	}
+	if c.ServiceClients, err = ParseServiceClients(os.Getenv("AUTH_SERVICE_CLIENTS")); err != nil {
+		return c, err
+	}
 	for _, o := range strings.Split(os.Getenv("AUTH_CORS_ORIGINS"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			c.CORSOrigins = append(c.CORSOrigins, o)
@@ -83,6 +95,43 @@ func Load() (Config, error) {
 		return c, errors.New("AUTH_MASTER_KEY must be 32 bytes, base64-encoded")
 	}
 	return c, nil
+}
+
+var clientNameOK = func(n string) bool {
+	if n == "" || len(n) > 40 {
+		return false
+	}
+	for _, r := range n {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// ParseServiceClients reads "name=secret,name2=secret2". Only the SHA-256 of
+// each secret is kept in memory. Secrets must be at least 32 characters.
+func ParseServiceClients(raw string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, pair := range strings.Split(raw, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		name, sec, ok := strings.Cut(pair, "=")
+		if !ok || !clientNameOK(name) {
+			return nil, errors.New("AUTH_SERVICE_CLIENTS: use name=secret pairs; name is lowercase letters, digits or dashes")
+		}
+		if len(sec) < 32 {
+			return nil, fmt.Errorf("AUTH_SERVICE_CLIENTS: secret of %q must be at least 32 characters", name)
+		}
+		if _, dup := out[name]; dup {
+			return nil, fmt.Errorf("AUTH_SERVICE_CLIENTS: %q is listed twice", name)
+		}
+		sum := sha256.Sum256([]byte(sec))
+		out[name] = sum[:]
+	}
+	return out, nil
 }
 
 func env(k, def string) string {

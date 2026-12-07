@@ -68,6 +68,14 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/admin/users/{id}/mfa/reset", s.admin(s.adminResetMFA))
 	mux.Handle("POST /v1/admin/users/{id}/revoke-sessions", s.admin(s.adminRevokeSessions))
 
+	// Second factor for users owned by a trusted backend. See ext.go.
+	mux.Handle("POST /v1/ext/mfa/status", s.service(s.extStatus))
+	mux.Handle("POST /v1/ext/mfa/enroll", s.service(s.extEnroll))
+	mux.Handle("POST /v1/ext/mfa/activate", s.service(s.extActivate))
+	mux.Handle("POST /v1/ext/mfa/step-up", s.service(s.extStepUp))
+	mux.Handle("POST /v1/ext/mfa/recovery-codes", s.service(s.extRecoveryRegenerate))
+	mux.Handle("POST /v1/ext/mfa/reset", s.service(s.extReset))
+
 	return s.common(mux)
 }
 
